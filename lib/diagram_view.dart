@@ -8,6 +8,21 @@ const double _cardWidth = 260;
 const double _headerHeight = 40;
 const double _rowHeight = 26;
 const double _canvasSize = 3000;
+const Offset _center = Offset(_canvasSize / 2, _canvasSize / 2);
+
+/// Clean Architecture rings, innermost first.
+const List<_Ring> _rings = [
+  _Ring('Domain (Entities)', 450),
+  _Ring('Application (Use Cases)', 800),
+  _Ring('Interface Adapters', 1100),
+  _Ring('Frameworks & Drivers', 1400),
+];
+
+class _Ring {
+  const _Ring(this.label, this.radius);
+  final String label;
+  final double radius;
+}
 
 /// Interactive diagram: pan/zoom the canvas, drag cards, tap to highlight.
 class DiagramView extends StatefulWidget {
@@ -23,6 +38,8 @@ class _DiagramViewState extends State<DiagramView> {
   final _transform = TransformationController();
   final Map<String, Offset> _positions = {};
   String? _selected;
+  Size _viewport = Size.zero;
+  bool _fitted = false;
 
   @override
   void dispose() {
@@ -33,21 +50,37 @@ class _DiagramViewState extends State<DiagramView> {
   Offset _positionOf(DomainNode node) =>
       _positions[node.name] ?? _defaultPosition(node);
 
+  /// Domain nodes sit inside the inner circle, use cases in the second ring.
   Offset _defaultPosition(DomainNode node) {
-    // Value objects in the left column, entities in the right column.
-    var y = 40.0;
-    for (final n in widget.model.nodes) {
-      if (n.kind != node.kind) continue;
-      if (n.name == node.name) break;
-      y += _estimateHeight(n) + 40;
+    final group = widget.model.nodes.where((n) => n.kind == node.kind).toList();
+    final index = group.indexWhere((n) => n.name == node.name);
+    final isUseCase = node.kind == NodeKind.useCase;
+    final domainGroup = widget.model.nodes
+        .where((n) => n.kind != NodeKind.useCase)
+        .toList();
+
+    late final Offset centre;
+    if (isUseCase) {
+      const radius = 625.0;
+      final angle = math.pi + index * 2 * math.pi / group.length;
+      centre = _center + Offset(math.cos(angle), math.sin(angle)) * radius;
+    } else {
+      final i = domainGroup.indexWhere((n) => n.name == node.name);
+      if (domainGroup.length == 1) {
+        centre = _center;
+      } else {
+        const radius = 170.0;
+        final angle = -math.pi / 2 + i * 2 * math.pi / domainGroup.length;
+        centre = _center + Offset(math.cos(angle), math.sin(angle)) * radius;
+      }
     }
-    return Offset(node.kind == NodeKind.valueObject ? 40 : 420, y);
+    return centre - Offset(_cardWidth / 2, _estimateHeight(node) / 2);
   }
 
   double _estimateHeight(DomainNode n) {
     var h = _headerHeight + n.attributes.length * _rowHeight;
     for (final b in n.behaviors) {
-      h += 22 + (b.description.length / 34).ceil() * 16 + 8;
+      h += (b.name.isEmpty ? 0 : 22) + (b.description.length / 34).ceil() * 16 + 8;
     }
     return h + 12;
   }
@@ -56,8 +89,24 @@ class _DiagramViewState extends State<DiagramView> {
     setState(() {
       _positions.clear();
       _selected = null;
-      _transform.value = Matrix4.identity();
+      _fitToViewport();
     });
+  }
+
+  /// Centers the rings in the viewport and zooms out to show the use case ring.
+  void _fitToViewport() {
+    if (_viewport.isEmpty) return;
+    final s = (math.min(_viewport.width, _viewport.height) / 1750)
+        .clamp(0.15, 2.5)
+        .toDouble();
+    final tx = _viewport.width / 2 - _center.dx * s;
+    final ty = _viewport.height / 2 - _center.dy * s;
+    _transform.value = Matrix4(
+      s, 0, 0, 0, //
+      0, s, 0, 0, //
+      0, 0, 1, 0, //
+      tx, ty, 0, 1,
+    );
   }
 
   void _drag(DomainNode node, Offset screenDelta) {
@@ -65,8 +114,8 @@ class _DiagramViewState extends State<DiagramView> {
     setState(() {
       final p = _positionOf(node) + screenDelta / scale;
       _positions[node.name] = Offset(
-        p.dx.clamp(0, _canvasSize - _cardWidth),
-        p.dy.clamp(0, _canvasSize - 100),
+        p.dx.clamp(0, _canvasSize - _cardWidth).toDouble(),
+        p.dy.clamp(0, _canvasSize - 100).toDouble(),
       );
     });
   }
@@ -87,8 +136,29 @@ class _DiagramViewState extends State<DiagramView> {
           label: node.attributes[i].name,
         ));
       }
+      if (node.kind == NodeKind.useCase) {
+        for (final target in model.referencedBy(node)) {
+          edges.add(_Edge(
+              from: node, attributeIndex: -1, to: target, label: '', dashed: true));
+        }
+      }
     }
 
+    return LayoutBuilder(builder: (context, constraints) {
+      _viewport = constraints.biggest;
+      if (!_fitted) {
+        _fitted = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(_fitToViewport);
+        });
+      }
+      return _buildCanvas(context, edges, scheme);
+    });
+  }
+
+  Widget _buildCanvas(
+      BuildContext context, List<_Edge> edges, ColorScheme scheme) {
+    final model = widget.model;
     return Stack(
       children: [
         Positioned.fill(
@@ -96,7 +166,7 @@ class _DiagramViewState extends State<DiagramView> {
             child: InteractiveViewer(
               transformationController: _transform,
               constrained: false,
-              minScale: 0.3,
+              minScale: 0.15,
               maxScale: 2.5,
               boundaryMargin: const EdgeInsets.all(200),
               child: SizedBox(
@@ -110,6 +180,22 @@ class _DiagramViewState extends State<DiagramView> {
                       Positioned.fill(
                         child: CustomPaint(
                           painter: _GridPainter(scheme.outlineVariant),
+                        ),
+                      ),
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: CustomPaint(
+                            painter: _RingsPainter(
+                              fills: [
+                                scheme.primaryContainer,
+                                scheme.secondaryContainer,
+                                scheme.tertiaryContainer,
+                                scheme.surfaceContainerHighest,
+                              ],
+                              outline: scheme.outline,
+                              textColor: scheme.onSurfaceVariant,
+                            ),
+                          ),
                         ),
                       ),
                       Positioned.fill(
@@ -169,7 +255,9 @@ class _Edge {
     required this.attributeIndex,
     required this.to,
     required this.label,
+    this.dashed = false,
   });
+  final bool dashed;
   final DomainNode from;
   final int attributeIndex;
   final DomainNode to;
@@ -193,11 +281,23 @@ class _NodeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final theme = Theme.of(context).textTheme;
-    final isEntity = node.kind == NodeKind.entity;
-    final headerColor =
-        isEntity ? scheme.primaryContainer : scheme.tertiaryContainer;
-    final headerText =
-        isEntity ? scheme.onPrimaryContainer : scheme.onTertiaryContainer;
+    final (headerColor, headerText, kindLabel) = switch (node.kind) {
+      NodeKind.entity => (
+          scheme.primary,
+          scheme.onPrimary,
+          'entity',
+        ),
+      NodeKind.valueObject => (
+          scheme.tertiary,
+          scheme.onTertiary,
+          'value object',
+        ),
+      NodeKind.useCase => (
+          scheme.secondary,
+          scheme.onSecondary,
+          'use case',
+        ),
+    };
 
     return GestureDetector(
       onTap: onTap,
@@ -238,7 +338,7 @@ class _NodeCard extends StatelessWidget {
                         ),
                       ),
                       Text(
-                        isEntity ? 'entity' : 'value object',
+                        kindLabel,
                         style: theme.labelSmall?.copyWith(color: headerText),
                       ),
                     ],
@@ -275,11 +375,12 @@ class _NodeCard extends StatelessWidget {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('${b.name}()',
-                                    style: const TextStyle(
-                                        fontFamily: 'monospace',
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600)),
+                                if (b.name.isNotEmpty)
+                                  Text('${b.name}()',
+                                      style: const TextStyle(
+                                          fontFamily: 'monospace',
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600)),
                                 if (b.description.isNotEmpty)
                                   Text(b.description,
                                       style: theme.bodySmall?.copyWith(
@@ -347,10 +448,12 @@ class _EdgePainter extends CustomPainter {
 
       final fromPos = positionOf(e.from);
       final toPos = positionOf(e.to);
-      final rowY = fromPos.dy +
-          _headerHeight +
-          e.attributeIndex * _rowHeight +
-          _rowHeight / 2;
+      final rowY = e.attributeIndex < 0
+          ? fromPos.dy + _headerHeight / 2
+          : fromPos.dy +
+              _headerHeight +
+              e.attributeIndex * _rowHeight +
+              _rowHeight / 2;
       final targetY = toPos.dy + _headerHeight / 2;
 
       // Connect on the facing sides of the two cards.
@@ -381,7 +484,15 @@ class _EdgePainter extends CustomPainter {
         ..cubicTo(start.dx + dir * reach, start.dy,
             end.dx - (fromIsLeft || fromIsRight ? dir : -1) * reach, end.dy,
             end.dx, end.dy);
-      canvas.drawPath(path, paint);
+      if (e.dashed) {
+        for (final m in path.computeMetrics()) {
+          for (var d = 0.0; d < m.length; d += 14) {
+            canvas.drawPath(m.extractPath(d, math.min(d + 8, m.length)), paint);
+          }
+        }
+      } else {
+        canvas.drawPath(path, paint);
+      }
 
       // Arrow head pointing at the target.
       final approach = (fromIsLeft || fromIsRight) ? dir : -1.0;
@@ -395,6 +506,8 @@ class _EdgePainter extends CustomPainter {
 
       // Source dot.
       canvas.drawCircle(start, 3.5, paint);
+
+      if (e.label.isEmpty) continue;
 
       // Label at the curve midpoint.
       final metric = path.computeMetrics().first;
@@ -416,4 +529,53 @@ class _EdgePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_EdgePainter old) => true;
+}
+
+class _RingsPainter extends CustomPainter {
+  _RingsPainter({
+    required this.fills,
+    required this.outline,
+    required this.textColor,
+  });
+
+  final List<Color> fills;
+  final Color outline;
+  final Color textColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Draw outermost first so inner rings paint on top.
+    for (var i = _rings.length - 1; i >= 0; i--) {
+      final ring = _rings[i];
+      canvas.drawCircle(
+          _center, ring.radius, Paint()..color = fills[i].withValues(alpha: 0.45));
+      canvas.drawCircle(
+        _center,
+        ring.radius,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..color = outline.withValues(alpha: 0.6),
+      );
+      final tp = TextPainter(
+        text: TextSpan(
+          text: ring.label,
+          style: TextStyle(
+            color: textColor,
+            fontSize: 22,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(
+        canvas,
+        Offset(_center.dx - tp.width / 2, _center.dy - ring.radius + 18),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_RingsPainter old) =>
+      old.fills != fills || old.outline != outline || old.textColor != textColor;
 }

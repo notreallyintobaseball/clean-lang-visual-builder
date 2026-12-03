@@ -7,5 +7,6 @@ void main() {
     await tester.pumpWidget(const MyApp());
     expect(find.text('Color'), findsWidgets);
     expect(find.text('Car'), findsOneWidget);
+    expect(find.text('Customer Wants To Buy A New Car'), findsOneWidget);
   });
 }
