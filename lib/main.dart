@@ -16,6 +16,14 @@ const String initialYaml = '''domain:
     Car:
       attributes:
         - color: Color
+    Customer:
+      attributes:
+        - name: String
+application:
+  use_cases:
+    Customer Wants To Buy A New Car:
+      behavior:
+        check if Customer name starts with z if so raise an exception
 ''';
 
 void main() {
